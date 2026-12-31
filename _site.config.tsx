@@ -7,6 +7,7 @@ export function Header({basePath}: {basePath: string}) {
                 <a href="https://github.com/Monster0506/readlog">GitHub</a>
                 <a href={`${basePath}/feed-links.xml`}>Links RSS</a>
                 <a href={`${basePath}/feed-roundups.xml`}>Roundups RSS</a>
+                <a href={`${basePath}/stats.html`}>Stats</a>
             </nav>
         </div>
     );

@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stats · readlog</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="${home}blog.css">
+  <style>
+    .stats-shell { max-width: 48rem; }
+    .stats { --level-0: #e6e4da; --level-1: #bad0b5; --level-2: #81ad88; --level-3: #518865; --level-4: #2f6f4e; }
+    .stats h2 { margin: 1.75rem 0 .65rem; font-size: 1.25rem; font-weight: 600; }
+    .stats h3 { font-weight: 600; }
+    .stats-totals { display: flex; flex-wrap: wrap; gap: 1rem 2.5rem; margin: 1rem 0 0; }
+    .stats-totals div { display: flex; flex-direction: column-reverse; gap: .2rem; }
+    .stats-totals dt { color: var(--color-ink-soft); font-size: .875rem; }
+    .stats-totals dd { font-size: 1.5rem; font-weight: 600; }
+    .stats-sources { border-collapse: collapse; width: 100%; }
+    .stats-sources th, .stats-sources td { padding: .25rem 0; text-align: left; overflow-wrap: anywhere; }
+    .stats-sources th[scope="row"] { font-weight: 400; }
+    .stats-sources tr > :last-child { text-align: right; padding-left: 1rem; }
+    .stats-sources thead, .stats-year { border-bottom: 1px solid var(--color-rule); }
+    .calendar-key { display: flex; align-items: center; justify-content: flex-end; gap: .3rem; margin-top: .5rem; font-size: .75rem; color: var(--color-ink-soft); }
+    .calendar-key i { width: .75rem; height: .75rem; border-radius: 2px; }
+    .stats-year summary { cursor: pointer; padding: .625rem 0; font-weight: 600; }
+    .stats-year summary span + span { margin-left: .75rem; color: var(--color-ink-soft); font-weight: 400; }
+    .calendar-scroll { overflow-x: auto; padding: 4px; margin: 0 -4px; }
+    .calendar { display: grid; grid-template-columns: 1.8rem minmax(0, 1fr); gap: 4px; min-width: 40rem; }
+    .months, .days { display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr)); gap: 3px; }
+    .months { grid-column: 2; font-size: .75rem; color: var(--color-ink-soft); }
+    .days { grid-column: 2; grid-auto-flow: column; grid-template-rows: repeat(7, auto); }
+    .weekdays { grid-row: 2; display: grid; grid-template-rows: repeat(7, 1fr); align-items: center; gap: 3px; color: var(--color-ink-soft); font-size: .6875rem; line-height: 1; }
+    .weekdays span { grid-row: 2; }
+    .weekdays span:nth-child(2) { grid-row: 4; }
+    .weekdays span:nth-child(3) { grid-row: 6; }
+    .days > * { aspect-ratio: 1; }
+    .days button { cursor: pointer; border-radius: 2px; }
+    .days button:hover, .days button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--color-ink); }
+    [data-level="0"] { background: var(--level-0); }
+    [data-level="1"] { background: var(--level-1); }
+    [data-level="2"] { background: var(--level-2); }
+    [data-level="3"] { background: var(--level-3); }
+    [data-level="4"] { background: var(--level-4); }
+    .day-detail { display: grid; grid-template-rows: auto minmax(0, 1fr); block-size: 10rem; border-top: 1px solid var(--color-rule); margin-top: .75rem; padding: .625rem 0 .875rem; }
+    .day-links { overflow-y: auto; scrollbar-gutter: stable; overflow-wrap: anywhere; }
+    .day-links ul { list-style: disc; padding-left: 1rem; }
+    .day-links li, .day-empty { margin-top: .25rem; }
+    .day-empty { color: var(--color-ink-soft); }
+    .monthly-chart { display: grid; gap: .4rem; }
+    .monthly-chart li { display: grid; grid-template-columns: 8ch minmax(0, 1fr) 5ch; align-items: center; gap: .75rem; }
+    .monthly-chart li > :last-child { text-align: right; }
+    .month-track { display: block; height: .625rem; background: var(--level-0); }
+    .month-track span { display: block; height: 100%; background: var(--level-3); }
+    .monthly-chart li:last-child .month-track span { background: var(--level-4); }
+  </style>
+</head>
+<body>
+  <div class="site-shell stats-shell">
+    <header class="site-header"><a class="site-wordmark" href="$home">Home</a></header>
+    <main class="stats">
+      <h1 class="post-title">Stats</h1>
+      <dl class="stats-totals">
+        <div><dt>All-time links saved</dt><dd>$total</dd></div>
+        <div><dt>Links with notes</dt><dd>$notes</dd></div>
+        <div><dt>Links this month</dt><dd>$this_month</dd></div>
+      </dl>
+      <section aria-labelledby="sources-title">
+        <h2 id="sources-title">Most-saved sources</h2>
+        <table class="stats-sources">
+          <thead><tr><th scope="col">Source</th><th scope="col">Links</th></tr></thead>
+          <tbody>$sources</tbody>
+        </table>
+      </section>
+      <section aria-labelledby="activity-title">
+        <h2 id="activity-title">Save activity</h2>
+        $activity
+        <div class="calendar-key" aria-label="Daily link counts: zero, one, two, three, four or more">
+          <span>0</span><i data-level="0"></i><i data-level="1"></i><i data-level="2"></i>
+          <i data-level="3"></i><i data-level="4"></i><span>4+</span>
+        </div>
+      </section>
+      <section aria-labelledby="monthly-title">
+        <h2 id="monthly-title">Links saved by month</h2>
+        <ul class="monthly-chart">$months</ul>
+      </section>
+    </main>
+  </div>
+  <template id="no-links"><p class="day-empty">No links saved.</p></template>
+  <script>
+    for (const year of document.querySelectorAll('.stats-year')) {
+      const grid = year.querySelector('.days');
+      const scroller = year.querySelector('.calendar-scroll');
+      const heading = year.querySelector('h3');
+      const links = year.querySelector('.day-links');
+      const buttons = Array.from(grid.querySelectorAll('button'));
+      const noLinks = document.getElementById('no-links');
+      let selected = grid.querySelector('[aria-pressed="true"]');
+      let tabStop = selected;
+      let hoverTimer;
+
+      function selectDay(button) {
+        clearTimeout(hoverTimer);
+        if (selected !== button) {
+          selected.setAttribute('aria-pressed', 'false');
+          selected = button;
+          selected.setAttribute('aria-pressed', 'true');
+          heading.textContent = button.getAttribute('aria-label');
+          const template = document.getElementById('links-' + button.dataset.day) ?? noLinks;
+          links.replaceChildren(template.content.cloneNode(true));
+          links.scrollTop = 0;
+        }
+        if (!grid.contains(document.activeElement) || document.activeElement === button) {
+          tabStop.tabIndex = -1;
+          tabStop = button;
+          tabStop.tabIndex = 0;
+        }
+      }
+
+      grid.addEventListener('pointerover', event => {
+        clearTimeout(hoverTimer);
+        const button = event.target;
+        if (event.pointerType !== 'touch' && button.matches('button') && button !== selected) {
+          hoverTimer = setTimeout(() => selectDay(button), 140);
+        }
+      });
+      grid.addEventListener('pointerleave', () => clearTimeout(hoverTimer));
+      grid.addEventListener('focusin', event => selectDay(event.target));
+      grid.addEventListener('click', event => {
+        if (event.target.matches('button')) selectDay(event.target);
+      });
+      grid.addEventListener('keydown', event => {
+        const step = {ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7}[event.key];
+        if (!step) return;
+        event.preventDefault();
+        buttons[buttons.indexOf(event.target) + step]?.focus();
+      });
+
+      function revealSelection() {
+        if (!year.open) return;
+        const offset = selected.getBoundingClientRect().right - scroller.getBoundingClientRect().right;
+        if (offset > 0) scroller.scrollLeft += offset + 4;
+      }
+
+      year.addEventListener('toggle', revealSelection);
+      revealSelection();
+    }
+  </script>
+</body>
+</html>

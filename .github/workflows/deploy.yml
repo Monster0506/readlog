@@ -43,6 +43,11 @@ jobs:
             --title "readlog: weekly roundup" --description "A weekly digest of everything I read." \
             -o dist/feed-roundups.xml
 
+      - name: Build stats page
+        run: |
+          uv run scripts/build_stats.py _pages \
+            --base-path "$BASE_PATH" -o dist/stats.html
+
       - uses: Monster0506/static-site-generator@main
         with:
           base-path: ${{ env.BASE_PATH }}
