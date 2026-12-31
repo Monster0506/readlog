@@ -9,12 +9,15 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
 import aiohttp
 import discord
+
+from ._duplicates import URL_START, UrlKey, line_links, note_text, url_key
 
 OWNER_ID = 738015097921732638
 USER_AGENT = "Mozilla/5.0 (readlog capture bot)"
@@ -26,7 +29,6 @@ REACTION_TITLE_MISSING = "\u26a0\ufe0f"
 REACTION_ERROR = "\u274c"
 REACTION_HOME = "\U0001f3e0"
 
-URL_RE = re.compile(r"https?://\S+")
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 logger = logging.getLogger("readlog.bot")
@@ -44,11 +46,15 @@ class TitleResult(NamedTuple):
     found: bool
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class PendingLink:
     path: Path
     url: str
-    body: str
+    notes: dict[str, None]
+
+    @property
+    def body(self) -> str:
+        return "\n\n".join((self.url, *self.notes))
 
 
 class Listing(Enum):
@@ -76,7 +82,7 @@ async def fetch_title(session: aiohttp.ClientSession, url: str) -> TitleResult:
         async with session.get(url, timeout=TITLE_FETCH_TIMEOUT, max_redirects=5) as resp:
             raw = await resp.content.read(TITLE_FETCH_READ_LIMIT)
             text = raw.decode(resp.charset or "utf-8", errors="replace")
-    except (aiohttp.ClientError, TimeoutError, UnicodeDecodeError) as exc:
+    except (aiohttp.ClientError, TimeoutError, LookupError) as exc:
         logger.warning("title fetch failed for %s: %s", url, exc)
         return TitleResult(url, False)
 
@@ -117,11 +123,15 @@ def _push_with_rebase_retry(repo_dir: Path) -> bool:
 
 
 def commit_and_push(repo_dir: Path, paths: list[Path], message: str) -> bool:
-    _run_git(repo_dir, "add", "--", *(str(p) for p in paths))
+    names = tuple(str(path) for path in paths)
+    added = _run_git(repo_dir, "add", "--", *names)
+    if added.returncode != 0:
+        logger.error("git add failed: %s", _describe(added))
+        return False
 
-    has_staged_changes = _run_git(repo_dir, "diff", "--cached", "--quiet").returncode != 0
+    has_staged_changes = _run_git(repo_dir, "diff", "--cached", "--quiet", "--", *names).returncode != 0
     if has_staged_changes:
-        commit = _run_git(repo_dir, "commit", "-m", message)
+        commit = _run_git(repo_dir, "commit", "--only", "-m", message, "--", *names)
         if commit.returncode != 0:
             logger.error("git commit failed: %s", _describe(commit))
             return False
@@ -132,8 +142,7 @@ def commit_and_push(repo_dir: Path, paths: list[Path], message: str) -> bool:
 
 
 def write_post(
-    path: Path, *, title: str, epoch: int, url: str, message_id: int, jump_url: str, body: str,
-    listing: Listing = Listing.ALL_ONLY,
+    path: Path, *, title: str, epoch: int, url: str, message_id: int, jump_url: str, body: str, listing: Listing,
 ) -> None:
     frontmatter = (
         "+++\n"
@@ -146,31 +155,7 @@ def write_post(
         f'jump_url="{escape_toml_string(jump_url)}"\n'
         "+++\n\n"
     )
-    path.write_text(frontmatter + body.strip() + "\n", encoding="utf-8")
-
-
-def publish_links(
-    repo_dir: Path,
-    entries: list[tuple[PendingLink, TitleResult]],
-    *,
-    epoch: int,
-    message_id: int,
-    jump_url: str,
-    listing: Listing,
-) -> bool:
-    for pending, result in entries:
-        write_post(
-            pending.path,
-            title=result.title,
-            epoch=epoch,
-            url=pending.url,
-            message_id=message_id,
-            jump_url=jump_url,
-            body=pending.body,
-            listing=Listing.HOME if has_note(pending.body) else listing,
-        )
-    paths = [pending.path for pending, _ in entries]
-    return commit_and_push(repo_dir, paths, f"add {len(paths)} link(s) from message {message_id}")
+    path.write_text(frontmatter + body + "\n", encoding="utf-8", newline="\n")
 
 
 def posts_for(pages_dir: Path, message_id: int) -> list[Path]:
@@ -193,21 +178,19 @@ def publish_note(repo_dir: Path, paths: list[Path], note: str, *, message_id: in
     return commit_and_push(repo_dir, paths, f"add note from message {message_id}")
 
 
-def post_metadata(path: Path) -> dict:
-    content = path.read_text(encoding="utf-8")
-    parts = content.split("+++\n", 2)
-    if len(parts) != 3:
+def post_metadata(path: Path) -> dict[str, object]:
+    try:
+        opening, frontmatter, _ = path.read_text(encoding="utf-8").split("+++\n", 2)
+        if opening:
+            raise ValueError("missing opening frontmatter delimiter")
+        return tomllib.loads(frontmatter)
+    except (OSError, ValueError) as exc:
+        logger.warning("%s: %s", path, exc)
         return {}
-    return tomllib.loads(parts[1])
 
 
 def post_body(path: Path) -> str:
     return path.read_text(encoding="utf-8").split("+++\n", 2)[-1]
-
-
-def has_note(body: str) -> bool:
-    url_line, _, rest = body.strip().partition("\n")
-    return bool(URL_RE.sub("", url_line).strip() or rest.strip())
 
 
 def is_managed(path: Path) -> bool:
@@ -229,7 +212,7 @@ def set_listing(paths: list[Path], reacted: Listing) -> list[Path]:
     for path in paths:
         if not is_managed(path):
             continue
-        listing = Listing.HOME if has_note(post_body(path)) else reacted
+        listing = Listing.HOME if note_text(post_body(path)) else reacted
         if post_metadata(path)["unlisted"] is listing.value:
             continue
 
@@ -258,30 +241,88 @@ async def react(message: discord.Message, emoji: str, reason: str) -> None:
         logger.error("message %s: failed to add reaction %s: %s", message.id, emoji, exc)
 
 
-def extract_url_lines(content: str) -> list[tuple[str, str]]:
-    entries: list[tuple[str, list[str]]] = []
+def capture_links(pages_dir: Path, content: str, message_id: int) -> dict[UrlKey, PendingLink]:
+    entries: list[tuple[str, UrlKey, list[str]]] = []
     current: list[str] | None = None
     for raw_line in content.splitlines():
         line = raw_line.strip()
         if not line:
             current = None
             continue
-        urls = URL_RE.findall(line)
-        if urls:
+        links = list(line_links(line))
+        if links:
             current = [line]
-            entries.extend((url, current) for url in urls)
+            entries.extend((url, key, current) for url, key, _, _ in links)
         elif current is not None:
             current.append(line)
-    return [(url, "\n".join(body_lines)) for url, body_lines in entries]
+
+    candidates: dict[UrlKey, PendingLink] = {}
+    for i, (url, key, lines) in enumerate(entries):
+        note = note_text("\n".join(lines))
+        if (pending := candidates.get(key)) is None:
+            suffix = f"-{i}" if len(entries) > 1 else ""
+            pending = candidates[key] = PendingLink(pages_dir / f"{message_id}{suffix}.md", url, {})
+        if note:
+            pending.notes[note] = None
+    return candidates
 
 
-def pending_links_for(pages_dir: Path, message_id: int, url_lines: list[tuple[str, str]]) -> list[PendingLink]:
-    single = len(url_lines) == 1
-    candidates = (
-        PendingLink(path=pages_dir / f"{message_id}{'' if single else f'-{i}'}.md", url=url, body=body)
-        for i, (url, body) in enumerate(url_lines)
-    )
-    return [link for link in candidates if not link.path.exists()]
+def find_saved_links(pages_dir: Path, candidates: dict[UrlKey, PendingLink]) -> dict[UrlKey, Path]:
+    matches: dict[UrlKey, tuple[int | float, Path]] = {}
+    for path in pages_dir.glob("*.md"):
+        fields = post_metadata(path)
+        url = fields.get("url")
+        if fields.get("type", "link") != "link" or not isinstance(url, str):
+            continue
+        key = url_key(url)
+        if key is None or key not in candidates:
+            continue
+        date = fields.get("date")
+        if isinstance(date, str):
+            try:
+                date = datetime.fromisoformat(date)
+            except ValueError:
+                date = None
+        if isinstance(date, datetime):
+            date = date.replace(tzinfo=date.tzinfo or timezone.utc).timestamp()
+        match = (date if isinstance(date, (int, float)) else float("inf"), path)
+        if key not in matches or match < matches[key]:
+            matches[key] = match
+    return {key: match[1] for key, match in matches.items()}
+
+
+def record_duplicate(path: Path, sent_at: str, notes: dict[str, None]) -> None:
+    opening, frontmatter, body = path.read_text(encoding="utf-8").split("+++\n", 2)
+    fields = tomllib.loads(frontmatter)
+    previous = str(fields.get("duplicate_sent_at", ""))
+    if sent_at in previous.split(","):
+        return
+    timestamps = f"{previous},{sent_at}" if previous else sent_at
+    line = f'duplicate_sent_at="{timestamps}"'
+    if "duplicate_sent_at" in fields:
+        frontmatter = re.sub(r"(?m)^duplicate_sent_at[ \t]*=[^\n]*$", line, frontmatter, count=1)
+    else:
+        frontmatter += line + "\n"
+    if notes:
+        body = "\n\n".join((body.rstrip(), *notes)) + "\n"
+        if "unlisted" in fields:
+            frontmatter = re.sub(r"(?m)^unlisted[ \t]*=[^\n]*$", "unlisted=false", frontmatter, count=1)
+    path.write_text(f"{opening}+++\n{frontmatter}+++\n{body}", encoding="utf-8", newline="\n")
+
+
+def publish_links(
+    repo_dir: Path, entries: list[tuple[PendingLink, TitleResult]], duplicates: dict[Path, PendingLink],
+    replayed: list[Path], *, epoch: int, sent_at: str, message_id: int, jump_url: str, listing: Listing,
+) -> bool:
+    for link, title in entries:
+        write_post(
+            link.path, title=title.title, epoch=epoch, url=link.url, message_id=message_id,
+            jump_url=jump_url, body=link.body, listing=Listing.HOME if link.notes else listing,
+        )
+    for path, link in duplicates.items():
+        record_duplicate(path, sent_at, link.notes)
+    paths = [*(link.path for link, _ in entries), *duplicates, *replayed]
+    return commit_and_push(repo_dir, paths, f"Capture links from message {message_id}")
 
 
 class ReadlogClient(discord.Client):
@@ -305,54 +346,53 @@ class ReadlogClient(discord.Client):
         if await self._handle_reply(message):
             return
 
-        url_lines = extract_url_lines(message.content)
-        if not url_lines:
-            logger.info("ignoring %s: no links found", message.id)
-            return
-        logger.info("message %s: found %d link(s): %s", message.id, len(url_lines), [u for u, _ in url_lines])
-
-        pending = pending_links_for(self.config.pages_dir, message.id, url_lines)
-        if not pending:
-            logger.info("message %s: all link(s) already captured, skipping", message.id)
+        candidates = capture_links(self.config.pages_dir, message.content, message.id)
+        if not candidates:
+            if URL_START.search(message.content):
+                await react(message, REACTION_TITLE_MISSING, "no valid HTTP or HTTPS link found")
             return
 
-        self.config.pages_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            await self._capture(message, candidates)
+        except (OSError, ValueError, discord.HTTPException) as exc:
+            logger.error("message %s: capture failed: %s", message.id, exc)
+            await react(message, REACTION_ERROR, "publish failed")
 
-        async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}) as session:
-            titles = await asyncio.gather(*(fetch_title(session, link.url) for link in pending))
-
-        entries = list(zip(pending, titles))
-        epoch = int(message.created_at.timestamp())
-
+    async def _capture(self, message: discord.Message, candidates: dict[UrlKey, PendingLink]) -> None:
+        pending: list[PendingLink] = []
+        duplicates: dict[Path, PendingLink] = {}
+        replayed: list[Path] = []
+        titles: list[TitleResult] = []
+        listing = Listing.ALL_ONLY
         async with self._publish_lock:
-            try:
+            saved = await asyncio.to_thread(find_saved_links, self.config.pages_dir, candidates)
+            for key, link in candidates.items():
+                if link.path.exists():
+                    replayed.append(link.path)
+                elif (path := saved.get(key)) is not None:
+                    duplicates[path] = link
+                else:
+                    pending.append(link)
+            if pending:
                 current = await message.channel.fetch_message(message.id)
-            except discord.HTTPException as exc:
-                logger.error("message %s: failed to read reactions: %s", message.id, exc)
-                await react(message, REACTION_ERROR, "reaction lookup failed")
-                return
-
-            listing = listing_for(current)
+                listing = listing_for(current)
+                self.config.pages_dir.mkdir(parents=True, exist_ok=True)
+                async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}) as session:
+                    titles = await asyncio.gather(*(fetch_title(session, link.url) for link in pending))
             published = await asyncio.to_thread(
-                publish_links,
-                self.config.repo_dir,
-                entries,
-                epoch=epoch,
-                message_id=message.id,
-                jump_url=message.jump_url,
-                listing=listing,
+                publish_links, self.config.repo_dir, list(zip(pending, titles)), duplicates, replayed,
+                epoch=int(message.created_at.timestamp()), sent_at=message.created_at.isoformat(timespec="milliseconds"),
+                message_id=message.id, jump_url=message.jump_url, listing=listing,
             )
 
         if not published:
             await react(message, REACTION_ERROR, "publish failed")
             return
-
-        any_title_missing = any(not result.found for _, result in entries)
-        logger.info(
-            "message %s: published %d post(s) (title_missing=%s)", message.id, len(entries), any_title_missing
+        await react(
+            message, REACTION_TITLE_MISSING if any(not title.found for title in titles) else REACTION_SUCCESS,
+            "capture saved",
         )
-        await react(message, REACTION_TITLE_MISSING if any_title_missing else REACTION_SUCCESS, "published")
-        if home_marker([link.path for link in pending]) is Listing.HOME:
+        if pending and (listing is Listing.HOME or any(link.notes for link in pending)):
             await react(message, REACTION_HOME, "listed on home")
 
     async def _handle_reply(self, message: discord.Message) -> bool:
@@ -360,17 +400,17 @@ class ReadlogClient(discord.Client):
         if ref is None or ref.type is not discord.MessageReferenceType.reply or ref.message_id is None:
             return False
 
-        paths = posts_for(self.config.pages_dir, ref.message_id)
-        if not paths:
-            return False
-
-        note = message.content.strip()
-        if not note:
-            logger.info("message %s: empty reply to %s, ignoring", message.id, ref.message_id)
-            return True
-
-        managed = any(is_managed(path) for path in paths)
         async with self._publish_lock:
+            paths = posts_for(self.config.pages_dir, ref.message_id)
+            if not paths:
+                return False
+
+            note = message.content.strip()
+            if not note:
+                logger.info("message %s: empty reply to %s, ignoring", message.id, ref.message_id)
+                return True
+
+            managed = any(is_managed(path) for path in paths)
             published = await asyncio.to_thread(
                 publish_note, self.config.repo_dir, paths, note, message_id=message.id
             )
@@ -446,8 +486,8 @@ class ReadlogClient(discord.Client):
         try:
             if home:
                 await message.add_reaction(REACTION_HOME)
-            else:
-                await message.remove_reaction(REACTION_HOME, self.user)
+            elif (user := self.user) is not None:
+                await message.remove_reaction(REACTION_HOME, user)
         except discord.HTTPException as exc:
             logger.error("message %s: failed to update home marker: %s", message.id, exc)
 
@@ -457,8 +497,12 @@ class ReadlogClient(discord.Client):
             for path in self.config.pages_dir.glob("*.md"):
                 if not await asyncio.to_thread(is_managed, path):
                     continue
-                metadata = await asyncio.to_thread(post_metadata, path)
-                managed.setdefault(int(metadata["message_id"]), []).append(path)
+                fields = await asyncio.to_thread(post_metadata, path)
+                message_id = str(fields.get("message_id", ""))
+                if not message_id.isascii() or not message_id.isdecimal():
+                    logger.warning("%s: invalid Discord message ID", path)
+                    continue
+                managed.setdefault(int(message_id), []).append(path)
             if not managed:
                 return
 

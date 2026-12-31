@@ -21,6 +21,10 @@ The bot needs write access to the repo that it runs in, because it commits and p
 
 `bot/deploy/readlog-bot@.service` is a systemd unit for the bot. It runs the bot as `readlog-bot@<user>` on a machine that is always on. It reads the bot token from `~/.config/readlog-bot.env`.
 
+## Duplicate links
+
+If you resend a saved link, the bot adds the send time to the original post's `duplicate_sent_at` field as a comma-separated list of UTC timestamps. It appends any note from the DM to the original post. The resend does not add another article. Links in the same DM that the bot has not saved before still get their own posts.
+
 ## Building the site locally
 
 ```bash
