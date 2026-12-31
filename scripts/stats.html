@@ -54,6 +54,14 @@
     .month-track { display: block; height: .625rem; background: var(--level-0); }
     .month-track span { display: block; height: 100%; background: var(--level-3); }
     .monthly-chart li:last-child .month-track span { background: var(--level-4); }
+    .hourly-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .35rem .75rem; }
+    .hourly-scale { display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
+    .hourly-scale, .hourly-ticks { color: var(--color-ink-soft); font-size: .75rem; }
+    .hourly-bars { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 3px; height: 8rem; border-bottom: 1px solid var(--color-rule); }
+    .hourly-bars li { display: flex; align-items: flex-end; }
+    .hourly-bars li span { display: block; width: 100%; background: var(--level-3); }
+    .hourly-bars li:hover span { background: var(--level-4); }
+    .hourly-ticks { display: grid; grid-column: 2; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   </style>
 </head>
 <body>
@@ -84,6 +92,10 @@
       <section aria-labelledby="monthly-title">
         <h2 id="monthly-title">Links saved by month</h2>
         <ul class="monthly-chart">$months</ul>
+      </section>
+      <section aria-labelledby="hourly-title">
+        <h2 id="hourly-title">Average saves by hour</h2>
+        $hours
       </section>
     </main>
   </div>
