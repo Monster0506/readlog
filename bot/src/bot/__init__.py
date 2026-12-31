@@ -17,7 +17,7 @@ from typing import NamedTuple
 import aiohttp
 import discord
 
-from ._duplicates import URL_START, UrlKey, line_links, note_text, url_key
+from ._duplicates import URL_START, UrlKey, line_links, note_text, strip_tracking, url_key
 
 OWNER_ID = 738015097921732638
 USER_AGENT = "Mozilla/5.0 (readlog capture bot)"
@@ -261,7 +261,7 @@ def capture_links(pages_dir: Path, content: str, message_id: int) -> dict[UrlKey
         note = note_text("\n".join(lines))
         if (pending := candidates.get(key)) is None:
             suffix = f"-{i}" if len(entries) > 1 else ""
-            pending = candidates[key] = PendingLink(pages_dir / f"{message_id}{suffix}.md", url, {})
+            pending = candidates[key] = PendingLink(pages_dir / f"{message_id}{suffix}.md", strip_tracking(url), {})
         if note:
             pending.notes[note] = None
     return candidates

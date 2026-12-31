@@ -25,6 +25,8 @@ The bot needs write access to the repo that it runs in, because it commits and p
 
 If you resend a saved link, the bot adds the send time to the original post's `duplicate_sent_at` field as a comma-separated list of UTC timestamps. It appends any note from the DM to the original post. The resend does not add another article. Links in the same DM that the bot has not saved before still get their own posts.
 
+The bot strips `utm_*` parameters and known tracking IDs such as `fbclid` and `gclid` before saving a link. It keeps other parameters and fragments.
+
 ## Building the site locally
 
 ```bash

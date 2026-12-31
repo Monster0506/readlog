@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 URL_START = re.compile(r'https?://', re.IGNORECASE)
 URL_TOKEN = re.compile(r'''[^\s<>"`]+''')
@@ -10,11 +10,24 @@ MARKDOWN_LABEL = re.compile(r'\[[^\[\]]*\]\($')
 MARKDOWN_TITLE = re.compile(r'''(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)''')
 BAD_URL_CHAR = re.compile(r'[\s\\\x00-\x1f\x7f]|%(?![a-fA-F0-9]{2})')
 TRACKING_KEYS = frozenset({
-    'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
-    'utm_id', 'utm_source_platform', 'utm_creative_format', 'utm_marketing_tactic',
+    'dclid', 'fbclid', 'gbraid', 'gclid', 'igshid', 'mc_cid', 'mc_eid', 'msclkid', 'srsltid',
+    'ttclid', 'twclid', 'wbraid',
 })
 
 UrlKey = tuple[str, str, str, str | None, str]
+
+
+def strip_tracking(url: str) -> str:
+    before_fragment, hash_mark, fragment = url.partition('#')
+    base, question, query = before_fragment.partition('?')
+    if not question or not query:
+        return url
+    kept = []
+    for field in query.split('&'):
+        name = unquote(field.partition('=')[0]).lower()
+        if not name.startswith('utm_') and name not in TRACKING_KEYS:
+            kept.append(field)
+    return base + ('?' + '&'.join(kept) if kept else '') + hash_mark + fragment
 
 
 def url_key(url: str) -> UrlKey | None:
@@ -48,12 +61,8 @@ def url_key(url: str) -> UrlKey | None:
     if port == (80 if parts.scheme == 'http' else 443):
         port_text = ''
 
-    query = None
-    if '?' in url.partition('#')[0]:
-        fields = [field for field in parts.query.split('&') if field.partition('=')[0] not in TRACKING_KEYS]
-        if fields:
-            query = '&'.join(fields)
-    return parts.scheme, userinfo + at + hostname + port_text, parts.path, query, parts.fragment
+    _, question, query = strip_tracking(url).partition('#')[0].partition('?')
+    return parts.scheme, userinfo + at + hostname + port_text, parts.path, query if question else None, parts.fragment
 
 
 def _bare_end(line: str, start: int, end: int) -> int:
